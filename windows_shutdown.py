@@ -1,5 +1,9 @@
 """Opt-in, local Windows shutdown policy; never accepts remote commands."""
 import logging
+import json
+import tempfile
+import ipaddress
+from urllib.parse import urlsplit
 import math
 import os
 import subprocess
@@ -51,6 +55,13 @@ class ShutdownController:
         self.fired = False
         self.status = "Disabled" if not settings["enabled"] else "Waiting for telemetry"
 
+    def reconfigure(self, settings):
+        if settings != self.settings:
+            self.settings = settings
+            self.since = None
+            self.fired = False
+            self.status = "Waiting for telemetry" if settings["enabled"] else "Disabled"
+
     def update(self, *, connected, fresh, battery, voltage, ac_threshold, now=None):
         now = time.monotonic() if now is None else now
         s = self.settings
@@ -90,3 +101,51 @@ class ShutdownController:
                 except Exception:
                     self.status = "Windows shutdown failed; check service permissions"
                     LOG.exception(self.status)
+
+
+def local_write_allowed(peer, headers, require_origin=True):
+    """Require a loopback connection and loopback Host, plus same-origin browser POST."""
+    try:
+        if not peer or not ipaddress.ip_address(peer[0]).is_loopback:
+            return False
+        host = headers.get("host", "")
+        parsed = urlsplit("http://" + host)
+        if parsed.hostname not in {"localhost", "127.0.0.1", "::1"} or parsed.username or parsed.path or parsed.query or parsed.fragment:
+            return False
+        if any(key in headers for key in ("forwarded", "x-forwarded-for", "x-forwarded-host")):
+            return False
+        if not require_origin:
+            return True
+        return (headers.get("origin") == "http://" + host
+                and headers.get("x-upsflow-local") == "1"
+                and headers.get("sec-fetch-site", "same-origin") == "same-origin")
+    except (ValueError, TypeError):
+        return False
+
+
+class ShutdownSettingsStore:
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def load(self, legacy_config):
+        try:
+            if not self.path.exists():
+                return options(legacy_config)
+            return options({"windows_shutdown": json.loads(self.path.read_text(encoding="utf-8"))})
+        except (OSError, ValueError, TypeError):
+            LOG.exception("Invalid shutdown settings; disabling shutdown")
+            return options({})
+
+    def save(self, settings):
+        settings = options({"windows_shutdown": settings})
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                             dir=self.path.parent, delete=False) as handle:
+                temporary = Path(handle.name)
+                json.dump(settings, handle, indent=2)
+                handle.write("\n")
+            os.replace(temporary, self.path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)

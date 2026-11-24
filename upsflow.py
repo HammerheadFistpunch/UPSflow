@@ -20,7 +20,7 @@ from long_term import LongTermHistory, number, read_rows
 from ollama_tuning import choose_efficiency, choose_reserve, ollama_settings
 from power_control import checked_state, execute_power, power_state
 from telemetry_history import TelemetryHistory
-from windows_shutdown import ShutdownController, options as shutdown_options
+from windows_shutdown import ShutdownController, options as shutdown_options, ShutdownSettingsStore, local_write_allowed
 
 from bleak import BleakScanner
 from bleak.backends.device import BLEDevice
@@ -489,7 +489,16 @@ input,select{padding:8px;border:1px solid #cfd5dc;border-radius:6px}.note{color:
 #efficiency-settings small{flex-basis:100%}
 </style></head><body><main><h1>UPSflow</h1><div class="sub">EcoFlow River 2 controls</div>
 <nav><a href="/">Monitor</a><a class="active" href="/controls">Controls</a><a href="/history">History</a></nav><div id="devices"></div><div id="tuning-status" role="status"></div><div id="status">Loading…</div>
-<section><h2>Local Windows shutdown</h2><p id="shutdown-status" role="status">Loading…</p><p>Configure windows_shutdown in local config.json and restart UPSflow. No remote shutdown controls are exposed.</p></section>
+<section><h2>Local Windows shutdown</h2><p id="shutdown-status" role="status">Loading…</p>
+<form id="shutdown-form">
+<label><input type="checkbox" name="enabled"> Automatic shutdown</label>
+<label>Device <select name="device"></select></label>
+<label>Battery threshold (%) <input name="threshold_percent" type="number" min="1" max="95" required></label>
+<label>Confirmation (seconds) <input name="persistence_seconds" type="number" min="10" max="3600" required></label>
+<label>Countdown (seconds) <input name="countdown_seconds" type="number" min="10" max="3600" required></label>
+<label><input type="checkbox" name="dry_run"> Dry run (no shutdown)</label>
+<button type="submit" disabled>Save shutdown settings</button>
+</form><p id="shutdown-save" role="status"></p><p>Requires utility AC failure and fresh telemetry. Edit on the Windows host via localhost; remote views are read-only.</p></section>
 <section id="efficiency-correction" aria-label="Efficiency correction">
 <h2>Efficiency correction</h2>
 <p>Subtract a percentage of DC input from reported net power whenever DC input is active and the AC inverter is enabled.</p>
@@ -901,17 +910,55 @@ load();
 setInterval(load, 2000);
 loadEfficiency();
 setInterval(loadEfficiency, 30000);
+const shutdownForm = document.getElementById("shutdown-form");
+const shutdownSave = document.getElementById("shutdown-save");
+let shutdownDirty = false, shutdownBusy = false;
+shutdownForm.addEventListener("input", () => { shutdownDirty = true; });
+function renderShutdown(data) {
+  const s = data.settings;
+  document.getElementById("shutdown-status").textContent = data.status +
+    " | Device: " + s.device + " | Threshold: " + s.threshold_percent + "%" +
+    " | Dry run: " + (s.dry_run ? "Yes" : "No");
+  if (!shutdownDirty) {
+    const select = shutdownForm.elements.device;
+    select.replaceChildren(...data.devices.map(key => new Option(key, key)));
+    select.value = s.device;
+    for (const key of ["enabled", "dry_run"]) shutdownForm.elements[key].checked = s[key];
+    for (const key of ["threshold_percent", "persistence_seconds", "countdown_seconds"])
+      shutdownForm.elements[key].value = s[key];
+  }
+  for (const control of shutdownForm.elements) control.disabled = !data.editable || shutdownBusy;
+  if (!data.editable) shutdownSave.textContent = "Open this page on the Windows host using localhost to edit.";
+}
 async function loadShutdown() {
+  if (shutdownBusy) return;
   try {
     const response = await fetch("/v1/windows-shutdown", {cache:"no-store"});
     if (!response.ok) throw new Error("Unavailable");
-    const data = await response.json(), s = data.settings;
-    document.getElementById("shutdown-status").textContent = data.status +
-      " | Device: " + s.device + " | Threshold: " + s.threshold_percent + "%" +
-      " | Confirmation: " + s.persistence_seconds + "s | Countdown: " +
-      s.countdown_seconds + "s | Dry run: " + (s.dry_run ? "Yes" : "No");
+    const data = await response.json();
+    if (!shutdownBusy) renderShutdown(data);
   } catch (error) { document.getElementById("shutdown-status").textContent = "Shutdown status unavailable"; }
 }
+shutdownForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  if (shutdownBusy) return;
+  const e = shutdownForm.elements;
+  const payload = {enabled:e.enabled.checked, dry_run:e.dry_run.checked, device:e.device.value,
+    threshold_percent:e.threshold_percent.valueAsNumber, persistence_seconds:e.persistence_seconds.valueAsNumber,
+    countdown_seconds:e.countdown_seconds.valueAsNumber};
+  if (payload.enabled && !payload.dry_run && !confirm("Enable actual Windows shutdown when the configured conditions are met?")) return;
+  shutdownBusy = true;
+  for (const control of e) control.disabled = true;
+  try {
+    const response = await fetch("/v1/windows-shutdown", {method:"POST",
+      headers:{"Content-Type":"application/json", "X-UPSflow-Local":"1"}, body:JSON.stringify(payload)});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || "Save failed");
+    shutdownDirty = false;
+    shutdownSave.textContent = "Saved. Settings take effect immediately.";
+  } catch (error) { shutdownSave.textContent = error.message; }
+  finally { shutdownBusy = false; await loadShutdown(); }
+});
 loadShutdown();
 setInterval(loadShutdown, 2000);
 </script></main></body></html>"""
@@ -1027,8 +1074,34 @@ async def handle_http_client(
             except OSError:
                 LOG.exception("Could not access tuning settings")
                 await http_response(writer, 500, {"detail": "Could not access tuning settings"})
-        elif method == "GET" and target == "/v1/windows-shutdown" and shutdown_controller:
-            await http_response(writer, 200, {"settings": shutdown_controller.settings, "status": shutdown_controller.status})
+        elif target == "/v1/windows-shutdown" and method in {"GET", "POST"} and shutdown_controller:
+            peer = writer.get_extra_info("peername")
+            editable = os.name == "nt" and local_write_allowed(peer, headers, require_origin=False)
+            try:
+                if method == "POST":
+                    if not editable or not local_write_allowed(peer, headers):
+                        await http_response(writer, 403, {"detail": "Shutdown settings can only be changed from localhost"})
+                        return
+                    if headers.get("content-type", "").split(";")[0].strip() != "application/json":
+                        raise ValueError("Content-Type must be application/json")
+                    length = int(headers.get("content-length", "0"))
+                    if not 0 < length <= 1024:
+                        raise ValueError("request body required (max 1024 bytes)")
+                    payload = json.loads(await asyncio.wait_for(reader.readexactly(length), timeout=2))
+                    if not isinstance(payload, dict) or set(payload) != set(shutdown_controller.settings):
+                        raise ValueError("Complete shutdown settings required")
+                    new_settings = shutdown_options({"windows_shutdown": payload})
+                    if new_settings["device"] not in {state.key for state in states}:
+                        raise ValueError("Select a configured device")
+                    shutdown_controller.store.save(new_settings)
+                    shutdown_controller.reconfigure(new_settings)
+                await http_response(writer, 200, {"settings": shutdown_controller.settings,
+                    "status": shutdown_controller.status, "devices": [state.key for state in states], "editable": editable})
+            except (ValueError, TypeError, KeyError) as exc:
+                await http_response(writer, 400, {"detail": str(exc)})
+            except OSError:
+                LOG.exception("Could not save shutdown settings")
+                await http_response(writer, 500, {"detail": "Could not save shutdown settings"})
         elif method == "GET" and target == "/controls":
             await http_response(writer, 200, CONTROLS_HTML, "text/html")
         elif method == "POST" and target.startswith("/v1/devices/") and target.endswith("/power"):
@@ -1484,11 +1557,16 @@ async def monitor(config: dict[str, Any], config_path: Path) -> None:
     long_term, tuning = long_term_settings(config, history)
     ollama = ollama_settings(config) if long_term else None
     tuning_panel = TuningPanel(config, config_path, long_term, tuning, states, ollama)
-    settings = shutdown_options(config)
+    shutdown_store = ShutdownSettingsStore(config_path.resolve().parent / "shutdown-settings.json")
+    settings = shutdown_store.load(config)
+    if settings["device"] not in {s.key for s in states}:
+        settings["enabled"] = False
+        settings["device"] = states[0].key
     if settings["enabled"] and (os.name != "nt" or not any(s.key == settings["device"] for s in states)):
         LOG.error("Windows shutdown disabled: unsupported host or unconfigured device")
         settings["enabled"] = False
     shutdown_controller = ShutdownController(settings)
+    shutdown_controller.store = shutdown_store
     http_server = await asyncio.start_server(
         lambda reader, writer: handle_http_client(
             reader, writer, states, stale_seconds, poll_seconds, history, tuning_panel, shutdown_controller
@@ -1514,7 +1592,7 @@ async def monitor(config: dict[str, Any], config_path: Path) -> None:
     )
     try:
         while True:
-            selected = find_device(states, settings["device"])
+            selected = find_device(states, shutdown_controller.settings["device"])
             if selected is not None:
                 d = selected.device
                 now = time.monotonic()

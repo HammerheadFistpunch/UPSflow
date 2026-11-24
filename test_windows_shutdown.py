@@ -1,5 +1,7 @@
 import unittest
-from windows_shutdown import ShutdownController, options
+from windows_shutdown import ShutdownController, options, ShutdownSettingsStore, local_write_allowed
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 
 class ShutdownTests(unittest.TestCase):
@@ -49,6 +51,29 @@ class ShutdownTests(unittest.TestCase):
         self.tick(0)
         self.tick(120)
         self.assertEqual(self.calls, [])
+
+    def test_reconfigure_resets_countdown(self):
+        self.tick(0)
+        self.controller.reconfigure(dict(self.settings, threshold_percent=25))
+        self.tick(120)
+        self.assertEqual(self.calls, [])
+        self.tick(240)
+        self.assertEqual(self.calls, [True])
+
+    def test_local_only(self):
+        headers = {"host":"localhost:5005", "origin":"http://localhost:5005", "x-upsflow-local":"1"}
+        self.assertTrue(local_write_allowed(("127.0.0.1", 1234), headers))
+        self.assertFalse(local_write_allowed(("192.168.1.2", 1234), headers))
+        self.assertFalse(local_write_allowed(("127.0.0.1", 1234), dict(headers, origin="http://evil.example")))
+        self.assertFalse(local_write_allowed(("127.0.0.1", 1234), dict(headers, host="evil.example")))
+        self.assertFalse(local_write_allowed(("127.0.0.1", 1234), dict(headers, **{"x-forwarded-for":"192.168.1.2"})))
+
+    def test_persistence(self):
+        with TemporaryDirectory() as directory:
+            store = ShutdownSettingsStore(Path(directory) / "settings.json")
+            self.assertFalse(store.load({})["enabled"])
+            store.save(self.settings)
+            self.assertEqual(store.load({}), self.settings)
 
     def test_invalid_config(self):
         with self.assertRaises(ValueError):

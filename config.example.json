@@ -21,13 +21,5 @@
     "network": {
       "address": "BLE_ADDRESS_OF_NETWORK_RIVER_2"
     }
-  },
-  "windows_shutdown": {
-    "enabled": false,
-    "device": "server",
-    "threshold_percent": 20,
-    "persistence_seconds": 60,
-    "countdown_seconds": 60,
-    "dry_run": true
   }
 }

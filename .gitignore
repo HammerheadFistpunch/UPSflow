@@ -8,3 +8,5 @@ config.json
 .idea/
 logs/
 *.log
+
+shutdown-settings.json
