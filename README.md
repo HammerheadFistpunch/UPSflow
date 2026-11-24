@@ -387,3 +387,7 @@ buttons use the verified endpoint too. Existing `/dc` and `/dc/reset` endpoints
 remain available with verified behavior. Update UPSflow before the PWR client.
 
 Run offline recovery and control tests with `python -m pytest -q`.
+
+## Local Windows shutdown
+
+Optional, disabled by default. In the local config.json add the windows_shutdown object from config.example.json and restart the service. Select the device actually powering the PC. Set enabled to true and leave dry_run true until an outage test confirms the Controls page reports the expected countdown and dry-run result. Then set dry_run false and restart. Utility AC must be absent and fresh connected battery telemetry at or below the threshold continuously through both timers. AC restoration, recovery, stale or invalid telemetry, or battery recovery cancels the countdown. The local Windows account must have shutdown permission. The command does not force applications closed; unsaved applications can block shutdown. No remote shutdown API is provided. The Controls page displays read-only policy and status. No automatic power-on or email integration is included.

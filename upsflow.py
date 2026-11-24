@@ -20,6 +20,7 @@ from long_term import LongTermHistory, number, read_rows
 from ollama_tuning import choose_efficiency, choose_reserve, ollama_settings
 from power_control import checked_state, execute_power, power_state
 from telemetry_history import TelemetryHistory
+from windows_shutdown import ShutdownController, options as shutdown_options
 
 from bleak import BleakScanner
 from bleak.backends.device import BLEDevice
@@ -117,6 +118,12 @@ def install_telemetry(state: DeviceState) -> None:
             return
         now = time.monotonic()
         state.last_update = now
+        # Only mark shutdown inputs fresh when the corresponding protobuf field is present.
+        fields = {field.name for field, _ in message.ListFields()} if hasattr(message, "ListFields") else set()
+        if "ac_in_vol" in fields:
+            state.power_updates["inverter"] = now
+        if fields.intersection({"soc", "battery_level", "remain_cap", "remain_soc", "bms_batt_soc"}):
+            state.power_updates["battery"] = now
         if isinstance(message, river2.Mr330MpptHeart):
             state.power_updates.update(ac=now, dc=now)
         elif isinstance(message, river2.DirectPdHeartbeatPack):
@@ -482,6 +489,7 @@ input,select{padding:8px;border:1px solid #cfd5dc;border-radius:6px}.note{color:
 #efficiency-settings small{flex-basis:100%}
 </style></head><body><main><h1>UPSflow</h1><div class="sub">EcoFlow River 2 controls</div>
 <nav><a href="/">Monitor</a><a class="active" href="/controls">Controls</a><a href="/history">History</a></nav><div id="devices"></div><div id="tuning-status" role="status"></div><div id="status">Loading…</div>
+<section><h2>Local Windows shutdown</h2><p id="shutdown-status" role="status">Loading…</p><p>Configure windows_shutdown in local config.json and restart UPSflow. No remote shutdown controls are exposed.</p></section>
 <section id="efficiency-correction" aria-label="Efficiency correction">
 <h2>Efficiency correction</h2>
 <p>Subtract a percentage of DC input from reported net power whenever DC input is active and the AC inverter is enabled.</p>
@@ -893,6 +901,19 @@ load();
 setInterval(load, 2000);
 loadEfficiency();
 setInterval(loadEfficiency, 30000);
+async function loadShutdown() {
+  try {
+    const response = await fetch("/v1/windows-shutdown", {cache:"no-store"});
+    if (!response.ok) throw new Error("Unavailable");
+    const data = await response.json(), s = data.settings;
+    document.getElementById("shutdown-status").textContent = data.status +
+      " | Device: " + s.device + " | Threshold: " + s.threshold_percent + "%" +
+      " | Confirmation: " + s.persistence_seconds + "s | Countdown: " +
+      s.countdown_seconds + "s | Dry run: " + (s.dry_run ? "Yes" : "No");
+  } catch (error) { document.getElementById("shutdown-status").textContent = "Shutdown status unavailable"; }
+}
+loadShutdown();
+setInterval(loadShutdown, 2000);
 </script></main></body></html>"""
 
 
@@ -933,6 +954,7 @@ async def handle_http_client(
     poll_seconds: int,
     history: TelemetryHistory | None = None,
     tuning_panel=None,
+    shutdown_controller=None,
 ) -> None:
     try:
         request_line = await asyncio.wait_for(reader.readline(), timeout=2.0)
@@ -1005,6 +1027,8 @@ async def handle_http_client(
             except OSError:
                 LOG.exception("Could not access tuning settings")
                 await http_response(writer, 500, {"detail": "Could not access tuning settings"})
+        elif method == "GET" and target == "/v1/windows-shutdown" and shutdown_controller:
+            await http_response(writer, 200, {"settings": shutdown_controller.settings, "status": shutdown_controller.status})
         elif method == "GET" and target == "/controls":
             await http_response(writer, 200, CONTROLS_HTML, "text/html")
         elif method == "POST" and target.startswith("/v1/devices/") and target.endswith("/power"):
@@ -1460,9 +1484,14 @@ async def monitor(config: dict[str, Any], config_path: Path) -> None:
     long_term, tuning = long_term_settings(config, history)
     ollama = ollama_settings(config) if long_term else None
     tuning_panel = TuningPanel(config, config_path, long_term, tuning, states, ollama)
+    settings = shutdown_options(config)
+    if settings["enabled"] and (os.name != "nt" or not any(s.key == settings["device"] for s in states)):
+        LOG.error("Windows shutdown disabled: unsupported host or unconfigured device")
+        settings["enabled"] = False
+    shutdown_controller = ShutdownController(settings)
     http_server = await asyncio.start_server(
         lambda reader, writer: handle_http_client(
-            reader, writer, states, stale_seconds, poll_seconds, history, tuning_panel
+            reader, writer, states, stale_seconds, poll_seconds, history, tuning_panel, shutdown_controller
         ),
         http_host,
         http_port,
@@ -1485,6 +1514,19 @@ async def monitor(config: dict[str, Any], config_path: Path) -> None:
     )
     try:
         while True:
+            selected = find_device(states, settings["device"])
+            if selected is not None:
+                d = selected.device
+                now = time.monotonic()
+                # Require recent inverter and battery heartbeat data, not just any BLE packet.
+                fresh = all(0 < selected.power_updates.get(k, 0) and
+                            now - selected.power_updates[k] <= stale_seconds
+                            for k in ("inverter", "battery"))
+                shutdown_controller.update(
+                    connected=bool(d is not None and d.is_connected and not selected.recovering),
+                    fresh=fresh, battery=getattr(d, "battery_level", None),
+                    voltage=getattr(d, "ac_input_voltage", None),
+                    ac_threshold=float(config.get("ac_present_voltage", 80)), now=now)
             print("\x1b[2J\x1b[H", end="")
             print("UPSflow — EcoFlow River 2 Monitor")
             print("=" * 43)
