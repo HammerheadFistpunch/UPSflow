@@ -15,14 +15,13 @@ DEFAULTS = dict(enabled=False, device="server", threshold_percent=20,
                 persistence_seconds=60, countdown_seconds=60, dry_run=True)
 
 
-def shutdown_heartbeat_keys(fields):
-    """Map River 2 protobuf fields to the readings required for shutdown."""
+def shutdown_heartbeat_keys(message):
+    """Map decoded River 2 heartbeat readings to shutdown freshness keys."""
     keys = set()
-    if "ac_in_vol" in fields:
+    if getattr(message, "ac_in_vol", None) is not None:
         keys.add("inverter")
     # River 2 battery_level is sourced from f32_show_soc by ha-ef-ble.
-    if fields.intersection({"f32_show_soc", "soc", "battery_level", "remain_cap",
-                            "remain_soc", "bms_batt_soc"}):
+    if getattr(message, "f32_show_soc", None) is not None:
         keys.add("battery")
     return keys
 

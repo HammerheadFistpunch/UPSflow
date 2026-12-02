@@ -2,6 +2,7 @@ import unittest
 from windows_shutdown import ShutdownController, options, ShutdownSettingsStore, local_write_allowed, shutdown_heartbeat_keys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 
 class ShutdownTests(unittest.TestCase):
@@ -53,9 +54,10 @@ class ShutdownTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_river2_shutdown_heartbeat_fields(self):
-        self.assertEqual(shutdown_heartbeat_keys({"f32_show_soc"}), {"battery"})
-        self.assertEqual(shutdown_heartbeat_keys({"ac_in_vol"}), {"inverter"})
-        self.assertEqual(shutdown_heartbeat_keys({"watts_in_sum"}), set())
+        self.assertEqual(shutdown_heartbeat_keys(SimpleNamespace(f32_show_soc=9.4)), {"battery"})
+        self.assertEqual(shutdown_heartbeat_keys(SimpleNamespace(ac_in_vol=0)), {"inverter"})
+        self.assertEqual(shutdown_heartbeat_keys(SimpleNamespace(f32_show_soc=None, soc=9)), set())
+        self.assertEqual(shutdown_heartbeat_keys(SimpleNamespace(watts_in_sum=20)), set())
 
     def test_reconfigure_resets_countdown(self):
         self.tick(0)

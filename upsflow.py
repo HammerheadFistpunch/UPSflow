@@ -118,9 +118,8 @@ def install_telemetry(state: DeviceState) -> None:
             return
         now = time.monotonic()
         state.last_update = now
-        # Only mark shutdown inputs fresh when the corresponding protobuf field is present.
-        fields = {field.name for field, _ in message.ListFields()} if hasattr(message, "ListFields") else set()
-        for key in shutdown_heartbeat_keys(fields):
+        # ha-ef-ble passes decoded RawData objects, with absent fields set to None.
+        for key in shutdown_heartbeat_keys(message):
             state.power_updates[key] = now
         if isinstance(message, river2.Mr330MpptHeart):
             state.power_updates.update(ac=now, dc=now)
