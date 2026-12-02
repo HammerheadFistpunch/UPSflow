@@ -391,3 +391,10 @@ Run offline recovery and control tests with `python -m pytest -q`.
 ## Local Windows shutdown
 
 On the Windows host open http://localhost:5005/controls (use your configured port). Under Local Windows shutdown select the device actually powering the PC, threshold, confirmation period and countdown. Enable automatic shutdown with Dry run checked first and save. After a successful outage test, uncheck Dry run and save to enable actual shutdown. Changes take effect immediately and persist in shutdown-settings.json beside config.json; existing config.json shutdown settings are used only until the first UI save. Remote views are read-only. Utility AC must be absent and fresh connected battery telemetry at or below the threshold continuously through both timers. AC restoration, recovery, stale or invalid telemetry, or battery recovery cancels the countdown. The Windows service account must have shutdown permission. Unsaved applications can block graceful shutdown. No remote shutdown, automatic power-on or email integration is provided.
+
+`GET /v1/windows-shutdown` includes a read-only `countdown` object with a
+unique ID and seconds remaining while the shutdown countdown is active, or
+`null` otherwise. A canceled countdown that starts again gets a new ID. The
+Keymaster PWR plugin on `dev` can monitor this endpoint and queue its existing
+email and APRS recipients a warning on the next five-second poll. Keymaster
+does not control the local Windows shutdown.

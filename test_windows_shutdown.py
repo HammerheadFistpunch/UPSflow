@@ -67,6 +67,26 @@ class ShutdownTests(unittest.TestCase):
         self.tick(240)
         self.assertEqual(self.calls, [True])
 
+    def test_countdown_event_is_stable_and_cancels_on_ac_return(self):
+        self.tick(0, battery=9.4)
+        self.tick(60, battery=9.4)
+        first = self.controller.countdown
+        self.assertEqual(first["remaining_seconds"], 60)
+        self.tick(65, battery=9.4)
+        self.assertEqual(self.controller.countdown["id"], first["id"])
+        self.tick(66, voltage=120)
+        self.assertIsNone(self.controller.countdown)
+        self.tick(70, battery=9.4)
+        self.tick(130, battery=9.4)
+        self.assertNotEqual(self.controller.countdown["id"], first["id"])
+
+    def test_dry_run_countdown_is_visible_but_flagged_in_settings(self):
+        self.controller.reconfigure(dict(self.settings, dry_run=True))
+        self.tick(0, battery=9.4)
+        self.tick(60, battery=9.4)
+        self.assertIsNotNone(self.controller.countdown)
+        self.assertTrue(self.controller.settings["dry_run"])
+
     def test_local_only(self):
         headers = {"host":"localhost:5005", "origin":"http://localhost:5005", "x-upsflow-local":"1"}
         self.assertTrue(local_write_allowed(("127.0.0.1", 1234), headers))

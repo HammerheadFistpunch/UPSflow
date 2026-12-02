@@ -9,6 +9,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from uuid import uuid4
 
 LOG = logging.getLogger("upsflow.shutdown")
 DEFAULTS = dict(enabled=False, device="server", threshold_percent=20,
@@ -64,6 +65,8 @@ class ShutdownController:
         self.action = action
         self.since = None
         self.fired = False
+        self.countdown_id = None
+        self.countdown_remaining = None
         self.status = "Disabled" if not settings["enabled"] else "Waiting for telemetry"
 
     def reconfigure(self, settings):
@@ -71,7 +74,15 @@ class ShutdownController:
             self.settings = settings
             self.since = None
             self.fired = False
+            self.countdown_id = None
+            self.countdown_remaining = None
             self.status = "Waiting for telemetry" if settings["enabled"] else "Disabled"
+
+    @property
+    def countdown(self):
+        if self.countdown_id is None or self.countdown_remaining is None:
+            return None
+        return {"id": self.countdown_id, "remaining_seconds": self.countdown_remaining}
 
     def update(self, *, connected, fresh, battery, voltage, ac_threshold, now=None):
         now = time.monotonic() if now is None else now
@@ -82,11 +93,15 @@ class ShutdownController:
                  and valid_number(voltage, 0, 300))
         if not valid:
             self.since = None
+            self.countdown_id = None
+            self.countdown_remaining = None
             self.status = "Waiting for valid fresh telemetry"
             return
         if voltage >= ac_threshold or battery > s["threshold_percent"]:
             self.since = None
             self.fired = False
+            self.countdown_id = None
+            self.countdown_remaining = None
             self.status = "Armed; shutdown conditions not met"
             return
         if self.fired:
@@ -98,9 +113,14 @@ class ShutdownController:
         if elapsed < s["persistence_seconds"]:
             self.status = "Confirming low battery during outage"
         elif remaining > 0:
+            if self.countdown_id is None:
+                self.countdown_id = uuid4().hex
+            self.countdown_remaining = math.ceil(remaining)
             self.status = f"Shutdown countdown: {math.ceil(remaining)} seconds"
         else:
             self.fired = True
+            self.countdown_id = None
+            self.countdown_remaining = None
             if s["dry_run"]:
                 self.status = "Dry run: shutdown would have been requested"
                 LOG.warning(self.status)

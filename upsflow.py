@@ -1093,7 +1093,8 @@ async def handle_http_client(
                     shutdown_controller.store.save(new_settings)
                     shutdown_controller.reconfigure(new_settings)
                 await http_response(writer, 200, {"settings": shutdown_controller.settings,
-                    "status": shutdown_controller.status, "devices": [state.key for state in states], "editable": editable})
+                    "status": shutdown_controller.status, "countdown": shutdown_controller.countdown,
+                    "devices": [state.key for state in states], "editable": editable})
             except (ValueError, TypeError, KeyError) as exc:
                 await http_response(writer, 400, {"detail": str(exc)})
             except OSError:
