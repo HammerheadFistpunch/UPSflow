@@ -20,7 +20,7 @@ from long_term import LongTermHistory, number, read_rows
 from ollama_tuning import choose_efficiency, choose_reserve, ollama_settings
 from power_control import checked_state, execute_power, power_state
 from telemetry_history import TelemetryHistory
-from windows_shutdown import ShutdownController, options as shutdown_options, ShutdownSettingsStore, local_write_allowed
+from windows_shutdown import ShutdownController, options as shutdown_options, ShutdownSettingsStore, local_write_allowed, shutdown_heartbeat_keys
 
 from bleak import BleakScanner
 from bleak.backends.device import BLEDevice
@@ -120,10 +120,8 @@ def install_telemetry(state: DeviceState) -> None:
         state.last_update = now
         # Only mark shutdown inputs fresh when the corresponding protobuf field is present.
         fields = {field.name for field, _ in message.ListFields()} if hasattr(message, "ListFields") else set()
-        if "ac_in_vol" in fields:
-            state.power_updates["inverter"] = now
-        if fields.intersection({"soc", "battery_level", "remain_cap", "remain_soc", "bms_batt_soc"}):
-            state.power_updates["battery"] = now
+        for key in shutdown_heartbeat_keys(fields):
+            state.power_updates[key] = now
         if isinstance(message, river2.Mr330MpptHeart):
             state.power_updates.update(ac=now, dc=now)
         elif isinstance(message, river2.DirectPdHeartbeatPack):

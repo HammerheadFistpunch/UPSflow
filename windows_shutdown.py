@@ -15,6 +15,18 @@ DEFAULTS = dict(enabled=False, device="server", threshold_percent=20,
                 persistence_seconds=60, countdown_seconds=60, dry_run=True)
 
 
+def shutdown_heartbeat_keys(fields):
+    """Map River 2 protobuf fields to the readings required for shutdown."""
+    keys = set()
+    if "ac_in_vol" in fields:
+        keys.add("inverter")
+    # River 2 battery_level is sourced from f32_show_soc by ha-ef-ble.
+    if fields.intersection({"f32_show_soc", "soc", "battery_level", "remain_cap",
+                            "remain_soc", "bms_batt_soc"}):
+        keys.add("battery")
+    return keys
+
+
 def options(config):
     raw = config.get("windows_shutdown", {})
     if not isinstance(raw, dict) or set(raw) - DEFAULTS.keys():
