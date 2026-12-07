@@ -9,14 +9,14 @@ import sqlite3
 import sys
 import tempfile
 import time
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
 
 from ble_recovery import BLEWatchdog, DeviceState
 from efficiency import balance_days, valid_correction
-from long_term import LongTermHistory, number, read_rows
+from long_term import LongTermHistory, matching_days, recent_matching_days, number, read_rows
 from ollama_tuning import choose_efficiency, choose_reserve, ollama_settings
 from power_control import checked_state, execute_power, power_state
 from telemetry_history import TelemetryHistory
@@ -723,7 +723,7 @@ function makeTuningControl(key) {
       <button type="submit">Save</button>
     </form>
     <div class="row"><button type="button" data-run-tuning>Run tuning now</button>
-      <span class="note">Uses the saved mode and bounds. Auto may change the reserve.</span></div>
+      <span class="note">Uses saved settings. With limited history, shows a recommendation for manual application.</span></div>
     <div class="note" data-tuning-detail></div>`;
   const form = wrap.querySelector("form");
   const status = document.getElementById("tuning-status");
@@ -1293,22 +1293,40 @@ def current_tuning_inputs(state, stale_seconds):
     return None
 
 
-async def tune_reserve(archive, state, tuning, month, daily, stale_seconds, ollama):
+async def tune_reserve(archive, state, tuning, month, daily, stale_seconds, ollama, manual=False):
     options = tuning.get(state.key)
     inputs = current_tuning_inputs(state, stale_seconds)
     if options is None or inputs is None:
         return None
     mode, minimum, maximum = options
     reserve, limit = inputs
+    prior = matching_days(daily, state.key, month, reserve, limit)
+    provisional = manual and len(prior) < 14
+    rows = recent_matching_days(daily, state.key, date.today(), reserve, limit) if provisional else prior
+    if provisional:
+        start = date.today() - timedelta(days=30)
+        recent = [row for row in daily if row["device"] == state.key
+                  and start.isoformat() <= row["date"] < date.today().isoformat()]
+        context = (f"{len(prior)} matching eligible days in prior month; "
+                   f"{len(rows)} in last 30 completed days "
+                   f"({sum(bool(row['tuning_signal']) for row in recent)} eligible of "
+                   f"{len(recent)} logged days). ")
+    else:
+        context = f"{len(prior)} matching eligible days in prior month. "
     proposed, reason = await asyncio.to_thread(
-        choose_reserve, ollama, daily, state.key, month, reserve, limit, minimum, maximum
+        choose_reserve, ollama, daily, state.key, month, reserve, limit, minimum, maximum,
+        rows=rows, min_days=3 if provisional else 14
     )
+    if provisional:
+        reason = "Provisional review only; no automatic setpoint change. " + context + reason
+    else:
+        reason = context + reason
     async with CONTROL_LOCK:
         if (tuning.get(state.key) != options or current_tuning_inputs(state, stale_seconds) != inputs
                 or date.today().replace(day=1) != month):
             return None
         args = (month, state.key, reserve, proposed)
-        if proposed == reserve or mode == "recommend":
+        if proposed == reserve or mode == "recommend" or provisional:
             outcome = "unchanged" if proposed == reserve else "recommended"
             await asyncio.to_thread(archive.record, *args, outcome, reason)
             return outcome
@@ -1542,7 +1560,8 @@ class TuningPanel:
             self.running_reserve.add(key)
             try:
                 result = await tune_reserve(
-                    self.archive, state, self.tuning, month, daily, stale_seconds, self.ollama
+                    self.archive, state, self.tuning, month, daily, stale_seconds, self.ollama,
+                    manual=manual
                 )
                 if manual and result is None:
                     raise ValueError("Device or tuning settings changed during evaluation; try again")

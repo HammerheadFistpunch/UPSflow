@@ -24,6 +24,22 @@ def test_week_and_month_use_daily_totals_across_calendar_boundary(tmp_path):
     assert [row["solar_wh"] for row in read_rows(archive.monthly)] == ["2.0"]
 
 
+def test_daily_refresh_adds_completed_day_before_week_ends(tmp_path):
+    history = TelemetryHistory(tmp_path / "telemetry.sqlite3", 60)
+    archive = LongTermHistory(history, 0)
+    device = {"connected": True, "stale": False, "ac_present": True,
+              "reserve_enabled": True, "raw_telemetry": {
+                  "battery_level": 95, "solar_input_power": 60,
+                  "energy_backup_battery_level": 70, "battery_charge_limit_max": 100}}
+    for day in (date(2026, 10, 1), date(2026, 10, 2), date(2026, 10, 3)):
+        for minute in (0, 1):
+            history.append(midnight(day) + minute * 60_000, {"devices": {"server": device}})
+    archive.refresh(date(2026, 10, 3))
+    assert "2026-10-02" in {row["date"] for row in read_rows(archive.daily)}
+    archive.refresh(date(2026, 10, 4))
+    assert "2026-10-03" in {row["date"] for row in read_rows(archive.daily)}
+
+
 def test_recommendation_uses_matching_prior_month_and_respects_bounds():
     month = date(2026, 11, 1)
     rows = [

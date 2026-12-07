@@ -30,15 +30,17 @@ def ollama_settings(config):
     raise SystemExit("ollama_tuning requires an HTTP(S) base URL and a model name")
 
 
-def choose_reserve(settings, daily, device, month, reserve, limit, minimum, maximum):
+def choose_reserve(settings, daily, device, month, reserve, limit, minimum, maximum,
+                   rows=None, min_days=14):
     args = daily, device, month, reserve, limit, minimum, maximum
-    fallback, reason = recommendation(*args)
+    fallback, reason = recommendation(*args, rows=rows, min_days=min_days)
     if settings is None:
         return fallback, f"Rules: {reason}"
-    rows = matching_days(*args[:5])
+    if rows is None:
+        rows = matching_days(*args[:5])
     upper = min(maximum, ceil(limit) - 1)
-    if len(rows) < 14 or not minimum <= reserve <= maximum or upper < minimum:
-        return fallback, f"Rules (Ollama skipped: insufficient matching history or reserve outside bounds): {reason}"
+    if len(rows) < min_days or not minimum <= reserve <= maximum or upper < minimum:
+        return fallback, f"Rules (Ollama skipped): {reason}"
 
     url, model = settings
     summary = {

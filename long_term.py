@@ -183,10 +183,24 @@ def matching_days(daily, device, month, reserve, charge_limit):
     ]
 
 
-def recommendation(daily, device, month, reserve, charge_limit, minimum, maximum):
-    rows = matching_days(daily, device, month, reserve, charge_limit)
-    if len(rows) < 14 or not minimum <= reserve <= maximum:
-        return reserve, "insufficient matching history or reserve outside configured bounds"
+def recent_matching_days(daily, device, today, reserve, charge_limit, days=30):
+    start = today - timedelta(days=days)
+    return [
+        row for row in daily
+        if row["device"] == device and start.isoformat() <= row["date"] < today.isoformat()
+        and row["tuning_signal"] and row["reserve"] not in ("", None) and row["charge_limit"]
+        and float(row["reserve"]) == reserve and float(row["charge_limit"]) == charge_limit
+    ]
+
+
+def recommendation(daily, device, month, reserve, charge_limit, minimum, maximum,
+                   rows=None, min_days=14):
+    if rows is None:
+        rows = matching_days(daily, device, month, reserve, charge_limit)
+    if not minimum <= reserve <= maximum:
+        return reserve, "current reserve outside configured bounds"
+    if len(rows) < min_days:
+        return reserve, f"only {len(rows)} matching eligible days; {min_days} required"
     signals = [row["tuning_signal"] for row in rows]
     if signals.count("early_full") > len(rows) / 2:
         return max(minimum, reserve - 5), "reached the charge ceiling early on most eligible days"
@@ -207,7 +221,7 @@ class LongTermHistory:
         self.last_period = None
 
     def refresh(self, today):
-        period = today - timedelta(days=today.weekday()), today.replace(day=1)
+        period = today
         if period == self.last_period or not self.history.path.exists():
             return
         with closing(sqlite3.connect(self.history.path)) as db:
@@ -217,7 +231,8 @@ class LongTermHistory:
             if oldest is None:
                 return
             daily = read_rows(self.daily)
-            end = max(period)
+            # Keep completed daily rows current even before the week or month ends.
+            end = today
             # Recompute recent days if their raw samples are still available.
             start = local_day(oldest)
             if daily:

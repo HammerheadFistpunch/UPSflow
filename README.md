@@ -221,8 +221,16 @@ The unit must be connected with fresh telemetry, utility power, and Energy
 Backup enabled. A manual run can be repeated within the same month, including
 after changing settings; every run is appended to `reserve-tuning.csv`. The
 hourly automatic check still makes at most one decision per unit per month.
-An unchanged result may mean there are too few qualifying days or the current
-reserve does not match the prior month's recorded settings.
+If the prior month has fewer than 14 eligible days at the current reserve and
+charge limit, a manual run can use at least 3 matching eligible days from the
+last 30 completed days, including the current month. This provisional result
+is **Review only**, even when the saved mode is Auto; apply it yourself with
+the **Energy Backup reserve** control if appropriate. With fewer than 3 days,
+the result stays unchanged and reports how many days were logged, eligible,
+and matched. Daily history now includes completed days in the current week.
+Eligible days need at least 80% telemetry coverage, utility power, one hour of
+measured solar, and a stable matching reserve and charge limit. The 14-day
+threshold for automatic changes is unchanged.
 
 To review monthly reserve changes for a particular unit, add this object inside
 that unit's entry under `devices`. Choose the lowest reserve you want UPSflow to
