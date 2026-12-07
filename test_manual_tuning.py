@@ -77,6 +77,8 @@ def test_sparse_nonconsecutive_days_offer_review_without_auto_write(app, monkeyp
         assert decision["proposed"] == "65"
         assert "Provisional review only" in decision["reason"]
         assert "4 in last 30 completed days" in decision["reason"]
+        assert "charge ceiling 95%" in decision["reason"]
+        assert "4 early full" in decision["reason"]
         assert await panel.run_reserve({"device": "server"}, 15, manual=False) is None
 
     asyncio.run(check())

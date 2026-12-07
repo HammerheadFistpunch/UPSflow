@@ -279,6 +279,11 @@ month. The server must be reachable from the UPSflow host and have the
 configured model installed. The model may propose any whole percentage
 within the unit's configured bounds and below its charge ceiling. The
 five-point step applies to the rules and their fallback.
+If Ollama suggests no change or the opposite direction while a majority of
+eligible days supports a rule-based increase or decrease, UPSflow uses the
+rule-based direction and labels the decision **Rules override**. The decision
+also displays the device's charge ceiling and counts of below-target,
+early-full, and on-target days. Provisional manual decisions remain Review only.
 
 If the request fails or the model returns an invalid recommendation, UPSflow
 uses the existing rules in the selected mode. The Controls panel and

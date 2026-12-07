@@ -95,6 +95,34 @@ def test_ollama_accepts_larger_changes_and_labels_rules_fallback(monkeypatch):
     assert "Ollama skipped" in ollama_tuning.choose_reserve(settings, [], *args[2:])[1]
 
 
+def test_ollama_cannot_hold_reserve_when_majority_days_are_below_target(monkeypatch):
+    import io
+    import json
+    import ollama_tuning
+
+    rows = [
+        {"date": f"2026-11-{day:02}", "device": "network", "reserve": "60",
+         "charge_limit": "85", "tuning_signal": "below_target"}
+        for day in (2, 5, 9, 14, 20, 27)
+    ]
+
+    def reply(request, timeout):
+        body = json.loads(request.data)
+        assert "majority of eligible days are below_target, raise the reserve" in body["messages"][0]["content"]
+        return io.BytesIO(json.dumps({"message": {"content": json.dumps({
+            "reserve_percent": 60, "reason": "Avoid extra grid charging."
+        })}}).encode())
+
+    monkeypatch.setattr(ollama_tuning, "urlopen", reply)
+    proposed, reason = ollama_tuning.choose_reserve(
+        ("http://example.test", "qwen3.5:9b"), rows, "network", date(2026, 12, 1),
+        60, 85, 30, 80, rows=rows, min_days=3,
+    )
+    assert proposed == 65
+    assert "Rules override" in reason
+    assert "below the charge ceiling" in reason
+
+
 def test_ollama_efficiency_rejects_correction_far_from_observed_balance(monkeypatch):
     import ollama_tuning
 

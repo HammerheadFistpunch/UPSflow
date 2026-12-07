@@ -1303,6 +1303,10 @@ async def tune_reserve(archive, state, tuning, month, daily, stale_seconds, olla
     prior = matching_days(daily, state.key, month, reserve, limit)
     provisional = manual and len(prior) < 14
     rows = recent_matching_days(daily, state.key, date.today(), reserve, limit) if provisional else prior
+    signals = (f"charge ceiling {limit}%; signals: "
+               f"{sum(row['tuning_signal'] == 'below_target' for row in rows)} below target, "
+               f"{sum(row['tuning_signal'] == 'early_full' for row in rows)} early full, "
+               f"{sum(row['tuning_signal'] == 'on_target' for row in rows)} on target. ")
     if provisional:
         start = date.today() - timedelta(days=30)
         recent = [row for row in daily if row["device"] == state.key
@@ -1310,9 +1314,9 @@ async def tune_reserve(archive, state, tuning, month, daily, stale_seconds, olla
         context = (f"{len(prior)} matching eligible days in prior month; "
                    f"{len(rows)} in last 30 completed days "
                    f"({sum(bool(row['tuning_signal']) for row in recent)} eligible of "
-                   f"{len(recent)} logged days). ")
+                   f"{len(recent)} logged days). " + signals)
     else:
-        context = f"{len(prior)} matching eligible days in prior month. "
+        context = f"{len(prior)} matching eligible days in prior month. " + signals
     proposed, reason = await asyncio.to_thread(
         choose_reserve, ollama, daily, state.key, month, reserve, limit, minimum, maximum,
         rows=rows, min_days=3 if provisional else 14

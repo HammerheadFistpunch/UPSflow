@@ -72,8 +72,10 @@ def choose_reserve(settings, daily, device, month, reserve, limit, minimum, maxi
         "messages": [
             {"role": "system", "content": (
                 "Recommend the monthly Energy Backup reserve for one solar-powered UPS. "
-                "Balance outage reserve, solar capture, and grid energy. Leave headroom if the battery "
-                "consistently fills early; low daily peaks alone do not justify additional grid charging. "
+                "Balance outage reserve, solar capture, and grid energy. Follow this tuning policy: "
+                "if a majority of eligible days are below_target, raise the reserve to improve the "
+                "minimum outage backup, accepting some additional grid charging. If a majority are "
+                "early_full, lower the reserve to make better use of solar. "
                 "Daily energy figures are observed estimates; early_full means the ceiling was reached "
                 "within three hours of solar starting and solar continued afterward. "
                 "Keep the current reserve if the evidence is mixed. Return one integer percentage "
@@ -95,6 +97,10 @@ def choose_reserve(settings, daily, device, month, reserve, limit, minimum, maxi
     except (ValueError, KeyError, TypeError):
         failure = "invalid or out-of-bounds recommendation"
     else:
+        if ((fallback > reserve and proposed <= reserve)
+                or (fallback < reserve and proposed >= reserve)):
+            return fallback, (f"Rules override (Ollama suggested {proposed}% contrary to "
+                              f"the majority tuning signal): {reason}")
         return proposed, f"Ollama ({model}): {' '.join(explanation.split())[:400]}"
     return fallback, f"Rules fallback (Ollama failed: {failure}): {reason}"
 
