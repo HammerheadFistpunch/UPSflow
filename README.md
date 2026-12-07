@@ -222,15 +222,22 @@ Backup enabled. A manual run can be repeated within the same month, including
 after changing settings; every run is appended to `reserve-tuning.csv`. The
 hourly automatic check still makes at most one decision per unit per month.
 If the prior month has fewer than 14 eligible days at the current reserve and
-charge limit, a manual run can use at least 3 matching eligible days from the
-last 30 completed days, including the current month. This provisional result
-is **Review only**, even when the saved mode is Auto; apply it yourself with
-the **Energy Backup reserve** control if appropriate. With fewer than 3 days,
-the result stays unchanged and reports how many days were logged, eligible,
-and matched. Daily history now includes completed days in the current week.
-Eligible days need at least 80% telemetry coverage, utility power, one hour of
-measured solar, and a stable matching reserve and charge limit. The 14-day
-threshold for automatic changes is unchanged.
+charge limit, a manual run first uses matching eligible days from the last 30
+completed days, including the current month. If there are fewer than 3, it can
+use days recorded at earlier reserve settings when their charge ceiling matches
+the current one. It shows which historical reserves supplied those days.
+This provisional result is **Review only**, even when the saved mode is Auto;
+apply it yourself with the **Energy Backup reserve** control if appropriate.
+With fewer than 3 days at the current charge ceiling, the result stays unchanged
+and reports eligibility exclusions. Manual runs rebuild recent daily summaries
+from available raw history so the revised solar classification applies to past
+days. Daily history also includes completed days in the current week. Eligible
+days need at least 80% telemetry coverage, utility power, one hour of measured
+solar, and stable reserve and charge-limit settings for that day. In AUTO DC
+mode, UPSflow treats power on the shared DC port as solar when the car input
+channel explicitly reports zero; this is inferred input rather than a separate
+solar sensor reading. The 14-day threshold and matching-setting requirement for
+automatic changes remain unchanged.
 
 To review monthly reserve changes for a particular unit, add this object inside
 that unit's entry under `devices`. Choose the lowest reserve you want UPSflow to
@@ -274,8 +281,8 @@ Off, Review, or Auto mode and reserve bounds.
 }
 ```
 
-UPSflow sends Ollama a compact summary of the qualifying days from the prior
-month. The server must be reachable from the UPSflow host and have the
+UPSflow sends Ollama a compact summary of the qualifying days, including each
+day's recorded reserve and charge limit. The server must be reachable from the UPSflow host and have the
 configured model installed. The model may propose any whole percentage
 within the unit's configured bounds and below its charge ceiling. The
 five-point step applies to the rules and their fallback.

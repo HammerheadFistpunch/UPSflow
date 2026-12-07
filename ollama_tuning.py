@@ -51,7 +51,8 @@ def choose_reserve(settings, daily, device, month, reserve, limit, minimum, maxi
         "days": [
             {key: row[key] for key in (
                 "date", "coverage", "battery_min", "battery_max",
-                "solar_wh", "ac_wh", "output_wh", "tuning_signal",
+                "solar_wh", "ac_wh", "output_wh", "reserve", "charge_limit",
+                "tuning_signal",
             ) if key in row}
             for row in rows
         ],
@@ -76,6 +77,9 @@ def choose_reserve(settings, daily, device, month, reserve, limit, minimum, maxi
                 "if a majority of eligible days are below_target, raise the reserve to improve the "
                 "minimum outage backup, accepting some additional grid charging. If a majority are "
                 "early_full, lower the reserve to make better use of solar. "
+                "The daily reserve field may differ from current_reserve_percent after a manual "
+                "setting change. Treat those historical days as directional evidence only, "
+                "and explain the uncertainty in your recommendation. "
                 "Daily energy figures are observed estimates; early_full means the ceiling was reached "
                 "within three hours of solar starting and solar continued afterward. "
                 "Keep the current reserve if the evidence is mixed. Return one integer percentage "

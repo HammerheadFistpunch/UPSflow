@@ -14,6 +14,7 @@ DAY = timedelta(days=1)
 DAILY_FIELDS = (
     "date", "device", "observed_seconds", "coverage", "battery_min", "battery_max",
     "solar_wh", "ac_wh", "output_wh", "reserve", "charge_limit", "tuning_signal",
+    "ineligible_reason",
 )
 PERIOD_FIELDS = (
     "start", "end_exclusive", "device", "days_logged", "observed_hours",
@@ -76,9 +77,18 @@ class DailyReading:
         if not number(battery) or not 0 <= battery <= 100:
             return
         solar = raw.get("solar_input_power")
+        dc = raw.get("dc_port_input_power")
+        car = raw.get("car_input_power")
         reserve = raw.get("energy_backup_battery_level")
         limit = raw.get("battery_charge_limit_max")
-        if not number(solar):
+        # In AUTO mode the River 2 can report solar on the shared DC port while
+        # solar_input_power remains zero. Only infer it when the car channel is
+        # explicitly zero; otherwise the source of DC input is ambiguous.
+        if (raw.get("dc_mode") in (0, 1, "AUTO", "SOLAR")
+                and (not number(solar) or solar < 5) and number(dc) and dc >= 5
+                and number(car) and car < 5):
+            solar = dc
+        elif not number(solar):
             solar = device.get("dc_in_watts") if device.get("dc_state") == "SOLAR" else None
         self.seconds += seconds
         self.minimum = min(self.minimum, battery)
@@ -108,8 +118,17 @@ class DailyReading:
     def row(self, day, device):
         coverage = self.seconds * 1000 / (midnight(day + DAY) - midnight(day))
         reserve, limit = next(iter(self.settings)) if len(self.settings) == 1 else (None, None)
+        exclusions = []
+        if coverage < 0.8:
+            exclusions.append("coverage below 80%")
+        if not self.on_utility:
+            exclusions.append("utility not present throughout day")
+        if reserve is None:
+            exclusions.append("reserve or charge limit changed/missing during day")
+        if self.solar_seconds < 3600:
+            exclusions.append("less than 1 hour of measured solar")
         signal = ""
-        if coverage >= 0.8 and self.on_utility and reserve is not None and self.solar_seconds >= 3600:
+        if not exclusions:
             if self.first_full is not None:
                 early = self.first_full - self.first_solar <= 3 * 3600_000
                 signal = "early_full" if early and self.solar_after_full_seconds >= 1800 else "on_target"
@@ -122,6 +141,7 @@ class DailyReading:
             "coverage": round(coverage, 4), "battery_min": self.minimum, "battery_max": self.maximum,
             **{key: round(value, 3) for key, value in self.energy.items()},
             "reserve": reserve, "charge_limit": limit, "tuning_signal": signal,
+            "ineligible_reason": "; ".join(exclusions),
         }
 
 
@@ -193,6 +213,16 @@ def recent_matching_days(daily, device, today, reserve, charge_limit, days=30):
     ]
 
 
+def recent_eligible_days_at_limit(daily, device, today, charge_limit, days=30):
+    start = today - timedelta(days=days)
+    return [
+        row for row in daily
+        if row["device"] == device and start.isoformat() <= row["date"] < today.isoformat()
+        and row["tuning_signal"] and row["reserve"] not in ("", None) and row["charge_limit"]
+        and float(row["charge_limit"]) == charge_limit
+    ]
+
+
 def recommendation(daily, device, month, reserve, charge_limit, minimum, maximum,
                    rows=None, min_days=14):
     if rows is None:
@@ -220,9 +250,9 @@ class LongTermHistory:
         self.decisions = self.directory / "reserve-tuning.csv"
         self.last_period = None
 
-    def refresh(self, today):
+    def refresh(self, today, force_recent_days=0):
         period = today
-        if period == self.last_period or not self.history.path.exists():
+        if (period == self.last_period and not force_recent_days) or not self.history.path.exists():
             return
         with closing(sqlite3.connect(self.history.path)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'telemetry'").fetchone():
@@ -237,6 +267,8 @@ class LongTermHistory:
             start = local_day(oldest)
             if daily:
                 start = max(start + DAY, date.fromisoformat(daily[-1]["date"]) - DAY)
+            if force_recent_days:
+                start = max(local_day(oldest), today - timedelta(days=force_recent_days))
             if start < end:
                 daily = [row for row in daily if row["date"] < start.isoformat()]
                 daily.extend(collect_days(db, start, end, self.history.interval))

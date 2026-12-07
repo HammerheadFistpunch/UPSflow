@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import Counter
 import json
 import logging
 import os
@@ -16,7 +17,8 @@ from urllib.parse import parse_qs
 
 from ble_recovery import BLEWatchdog, DeviceState
 from efficiency import balance_days, valid_correction
-from long_term import LongTermHistory, matching_days, recent_matching_days, number, read_rows
+from long_term import (LongTermHistory, matching_days, recent_eligible_days_at_limit,
+                       recent_matching_days, number, read_rows)
 from ollama_tuning import choose_efficiency, choose_reserve, ollama_settings
 from power_control import checked_state, execute_power, power_state
 from telemetry_history import TelemetryHistory
@@ -1302,7 +1304,12 @@ async def tune_reserve(archive, state, tuning, month, daily, stale_seconds, olla
     reserve, limit = inputs
     prior = matching_days(daily, state.key, month, reserve, limit)
     provisional = manual and len(prior) < 14
-    rows = recent_matching_days(daily, state.key, date.today(), reserve, limit) if provisional else prior
+    recent_exact = (recent_matching_days(daily, state.key, date.today(), reserve, limit)
+                    if provisional else prior)
+    recent_at_limit = (recent_eligible_days_at_limit(daily, state.key, date.today(), limit)
+                       if provisional else prior)
+    historical_settings = provisional and len(recent_exact) < 3 and len(recent_at_limit) >= 3
+    rows = recent_at_limit if historical_settings else recent_exact
     signals = (f"charge ceiling {limit}%; signals: "
                f"{sum(row['tuning_signal'] == 'below_target' for row in rows)} below target, "
                f"{sum(row['tuning_signal'] == 'early_full' for row in rows)} early full, "
@@ -1311,10 +1318,19 @@ async def tune_reserve(archive, state, tuning, month, daily, stale_seconds, olla
         start = date.today() - timedelta(days=30)
         recent = [row for row in daily if row["device"] == state.key
                   and start.isoformat() <= row["date"] < date.today().isoformat()]
+        exclusions = Counter(reason.strip() for row in recent if not row["tuning_signal"]
+                             for reason in (row.get("ineligible_reason") or "unknown").split(";"))
+        excluded_text = ", ".join(f"{count} {reason}" for reason, count in exclusions.most_common())
+        past_reserves = Counter(str(row["reserve"]) for row in rows)
+        reserve_text = ", ".join(f"{value}% on {count} days" for value, count in past_reserves.items())
         context = (f"{len(prior)} matching eligible days in prior month; "
-                   f"{len(rows)} in last 30 completed days "
+                   f"{len(recent_exact)} at current settings and {len(recent_at_limit)} "
+                   f"at current charge ceiling in last 30 completed days "
                    f"({sum(bool(row['tuning_signal']) for row in recent)} eligible of "
-                   f"{len(recent)} logged days). " + signals)
+                   f"{len(recent)} logged days). "
+                   + (f"Historical reserves used: {reserve_text}. " if historical_settings else "")
+                   + (f"Exclusions can overlap: {excluded_text}. " if excluded_text else "")
+                   + signals)
     else:
         context = f"{len(prior)} matching eligible days in prior month. " + signals
     proposed, reason = await asyncio.to_thread(
@@ -1545,7 +1561,9 @@ class TuningPanel:
         async with self.reserve_lock:
             month = date.today().replace(day=1)
             async with self.archive_lock:
-                await asyncio.to_thread(self.archive.refresh, date.today())
+                await asyncio.to_thread(
+                    self.archive.refresh, date.today(), force_recent_days=30 if manual else 0
+                )
                 if self.archive.last_period is None:
                     if manual:
                         raise ValueError("No archived telemetry is available yet")

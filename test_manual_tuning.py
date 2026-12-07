@@ -24,7 +24,7 @@ def test_manual_tuning_reruns_review_and_hourly_check_skips_existing_month(app, 
     state = app.DeviceState("server", address="AA")
     panel = app.TuningPanel(config, path, archive, tuning, [state])
 
-    def refresh(today):
+    def refresh(today, force_recent_days=0):
         archive.last_period = (today, today.replace(day=1))
 
     monkeypatch.setattr(archive, "refresh", refresh)
@@ -61,7 +61,7 @@ def test_sparse_nonconsecutive_days_offer_review_without_auto_write(app, monkeyp
     history = app.TelemetryHistory(tmp_path / "logs" / "telemetry.sqlite3", 60)
     archive, tuning = app.long_term_settings(config, history)
     panel = app.TuningPanel(config, path, archive, tuning, [app.DeviceState("server", "AA")])
-    monkeypatch.setattr(archive, "refresh", lambda today: setattr(archive, "last_period", today))
+    monkeypatch.setattr(archive, "refresh", lambda today, force_recent_days=0: setattr(archive, "last_period", today))
     monkeypatch.setattr(app, "current_tuning_inputs", lambda state, age: (70, 95))
     monkeypatch.setattr(app, "apply_control", lambda *args: pytest.fail("provisional must not write"))
     today = date.today()
@@ -76,7 +76,7 @@ def test_sparse_nonconsecutive_days_offer_review_without_auto_write(app, monkeyp
         decision = (await panel.status())["devices"]["server"]["latest"]
         assert decision["proposed"] == "65"
         assert "Provisional review only" in decision["reason"]
-        assert "4 in last 30 completed days" in decision["reason"]
+        assert "4 at current settings and 4 at current charge ceiling" in decision["reason"]
         assert "charge ceiling 95%" in decision["reason"]
         assert "4 early full" in decision["reason"]
         assert await panel.run_reserve({"device": "server"}, 15, manual=False) is None
@@ -97,7 +97,7 @@ def test_no_eligible_days_reports_counts_and_skips_ollama(app, monkeypatch, tmp_
     archive, tuning = app.long_term_settings(config, history)
     panel = app.TuningPanel(config, path, archive, tuning, [app.DeviceState("server", "AA")],
                             ollama=("http://localhost", "test"))
-    monkeypatch.setattr(archive, "refresh", lambda today: setattr(archive, "last_period", today))
+    monkeypatch.setattr(archive, "refresh", lambda today, force_recent_days=0: setattr(archive, "last_period", today))
     monkeypatch.setattr(app, "current_tuning_inputs", lambda state, age: (70, 95))
     monkeypatch.setattr(app, "apply_control", lambda *args: pytest.fail("must not write"))
 
@@ -105,7 +105,43 @@ def test_no_eligible_days_reports_counts_and_skips_ollama(app, monkeypatch, tmp_
         assert await panel.run_reserve({"device": "server"}, 15) == "unchanged"
         decision = (await panel.status())["devices"]["server"]["latest"]
         assert "0 matching eligible days in prior month" in decision["reason"]
-        assert "0 in last 30 completed days" in decision["reason"]
+        assert "0 at current settings and 0 at current charge ceiling" in decision["reason"]
         assert "Ollama skipped" in decision["reason"]
+
+    asyncio.run(check())
+
+
+def test_manual_review_uses_days_with_historical_reserve_at_same_ceiling(app, monkeypatch, tmp_path):
+    from datetime import timedelta
+    from long_term import DAILY_FIELDS, write_rows
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"long_term_history": {"enabled": True}, "devices": {
+        "server": {"address": "AA", "reserve_tuning": {
+            "mode": "auto", "min_percent": 30, "max_percent": 85,
+        }},
+    }}), encoding="utf-8")
+    config = app.load_config(path)
+    (tmp_path / "logs").mkdir()
+    history = app.TelemetryHistory(tmp_path / "logs" / "telemetry.sqlite3", 60)
+    archive, tuning = app.long_term_settings(config, history)
+    panel = app.TuningPanel(config, path, archive, tuning, [app.DeviceState("server", "AA")])
+    monkeypatch.setattr(archive, "refresh", lambda today, force_recent_days=0: setattr(archive, "last_period", today))
+    monkeypatch.setattr(app, "current_tuning_inputs", lambda state, age: (70, 100))
+    monkeypatch.setattr(app, "apply_control", lambda *args: pytest.fail("historical data must not auto-apply"))
+    today = date.today()
+    rows = [dict.fromkeys(DAILY_FIELDS, "") | {
+        "date": (today - timedelta(days=offset)).isoformat(), "device": "server",
+        "reserve": 60, "charge_limit": 100, "tuning_signal": "below_target",
+    } for offset in (2, 7, 13, 19)]
+    write_rows(archive.daily, DAILY_FIELDS, rows)
+
+    async def check():
+        assert await panel.run_reserve({"device": "server"}, 15) == "recommended"
+        decision = (await panel.status())["devices"]["server"]["latest"]
+        assert decision["proposed"] == "75"
+        assert "0 at current settings and 4 at current charge ceiling" in decision["reason"]
+        assert "Historical reserves used: 60% on 4 days" in decision["reason"]
+        assert await panel.run_reserve({"device": "server"}, 15, manual=False) is None
 
     asyncio.run(check())

@@ -1,6 +1,6 @@
 from datetime import date
 
-from long_term import LongTermHistory, midnight, read_rows, recommendation
+from long_term import DailyReading, LongTermHistory, DAILY_FIELDS, midnight, read_rows, recommendation, write_rows
 from telemetry_history import TelemetryHistory
 
 
@@ -38,6 +38,46 @@ def test_daily_refresh_adds_completed_day_before_week_ends(tmp_path):
     assert "2026-10-02" in {row["date"] for row in read_rows(archive.daily)}
     archive.refresh(date(2026, 10, 4))
     assert "2026-10-03" in {row["date"] for row in read_rows(archive.daily)}
+
+
+def test_auto_dc_port_power_counts_as_solar_when_car_channel_is_zero():
+    day = date(2026, 11, 25)
+    reading = DailyReading()
+    device = {"ac_present": True, "reserve_enabled": True, "raw_telemetry": {
+        "battery_level": 70, "solar_input_power": 0, "dc_port_input_power": 60,
+        "car_input_power": 0, "dc_mode": 0, "energy_backup_battery_level": 50,
+        "battery_charge_limit_max": 100,
+    }}
+    reading.add(device, midnight(day), 24 * 3600)
+    row = reading.row(day, "server")
+    assert row["solar_wh"] == 1440
+    assert row["tuning_signal"] == "below_target"
+
+    reading = DailyReading()
+    device["raw_telemetry"]["car_input_power"] = 60
+    reading.add(device, midnight(day), 24 * 3600)
+    assert reading.row(day, "server")["tuning_signal"] == ""
+
+
+def test_manual_refresh_recalculates_cached_days_with_new_solar_classification(tmp_path):
+    history = TelemetryHistory(tmp_path / "telemetry.sqlite3", 60)
+    archive = LongTermHistory(history, 0)
+    day = date(2026, 11, 25)
+    device = {"connected": True, "stale": False, "ac_present": True,
+              "reserve_enabled": True, "raw_telemetry": {
+                  "battery_level": 70, "solar_input_power": 0, "dc_port_input_power": 60,
+                  "car_input_power": 0, "dc_mode": 0, "energy_backup_battery_level": 50,
+                  "battery_charge_limit_max": 100}}
+    history.append(midnight(date(2026, 11, 24)), {"devices": {"server": device}})
+    for minute in (0, 1, 2):
+        history.append(midnight(day) + minute * 60_000, {"devices": {"server": device}})
+    archive.refresh(date(2026, 11, 26))
+    old = read_rows(archive.daily)
+    assert old[0]["solar_wh"] == "2.0"
+    old[0]["solar_wh"] = 0  # Existing CSV written by the previous classifier.
+    write_rows(archive.daily, DAILY_FIELDS, old)
+    archive.refresh(date(2026, 11, 26), force_recent_days=30)
+    assert read_rows(archive.daily)[0]["solar_wh"] == "2.0"
 
 
 def test_recommendation_uses_matching_prior_month_and_respects_bounds():
@@ -109,6 +149,7 @@ def test_ollama_cannot_hold_reserve_when_majority_days_are_below_target(monkeypa
     def reply(request, timeout):
         body = json.loads(request.data)
         assert "majority of eligible days are below_target, raise the reserve" in body["messages"][0]["content"]
+        assert body["messages"][1]["content"].count('"reserve": "60"') == 6
         return io.BytesIO(json.dumps({"message": {"content": json.dumps({
             "reserve_percent": 60, "reason": "Avoid extra grid charging."
         })}}).encode())
