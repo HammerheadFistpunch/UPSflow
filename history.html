@@ -38,15 +38,15 @@ svg{display:block;width:100%;height:auto;margin-top:14px;color:#344054}
 <option value="30">Last 30 minutes</option>
 <option value="60">Last hour</option>
 <option value="120">Last 2 hours</option>
-<option value="240">Last 4 hours</option>
+<option value="240" selected>Last 4 hours</option>
 <option value="360">Last 6 hours</option>
 <option value="720">Last 12 hours</option>
-<option value="1440" selected>Last 24 hours</option>
+<option value="1440">Last 24 hours</option>
 <option value="10080">Last 7 days</option>
 <option value="43200">Last 30 days</option>
 </select></label>
 <label><input type="checkbox" id="corrected"> Show corrected net power</label>
-<a id="export" href="/v1/history.csv?hours=24">Export CSV</a>
+<a id="export" href="/v1/history.csv?hours=4">Export CSV</a>
 </div>
 <svg id="plot" viewBox="0 0 900 350" role="img" aria-label="Server and network UPS telemetry over time"></svg>
 <div class="legend"><strong class="server">● Server</strong><strong class="network">● Network</strong><span id="corrected-legend" hidden>Dashed lines show corrected net power.</span></div>

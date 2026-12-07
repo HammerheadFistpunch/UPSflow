@@ -29,7 +29,7 @@ CSV_FIELDS = (
 
 
 def history_window(query: dict[str, list[str]]) -> tuple[int, int]:
-    hours = int(query.get("hours", ["24"])[0])
+    hours = int(query.get("hours", ["4"])[0])
     if not 1 <= hours <= MAX_HISTORY_HOURS:
         raise ValueError(f"hours must be 1–{MAX_HISTORY_HOURS}")
     minutes = int(query.get("minutes", [str(hours * 60)])[0])
