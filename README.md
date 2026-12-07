@@ -211,7 +211,18 @@ current mode, reserve bounds, and latest recorded monthly decision. Choose
 setting to the active configuration and uses it at the next tuning check
 without a restart. Review displays a proposed reserve, which you can apply
 using the **Energy Backup reserve** control. A decision already recorded for
-the current month stays in the audit log and is not rerun after a mode change.
+the current month stays in the audit log and is not rerun by the hourly check
+after a mode change.
+
+Select **Run tuning now** for a unit to evaluate the prior calendar month
+immediately using its saved mode and bounds. Review records a recommendation
+without changing the unit; Auto can apply a new reserve if the data supports it.
+The unit must be connected with fresh telemetry, utility power, and Energy
+Backup enabled. A manual run can be repeated within the same month, including
+after changing settings; every run is appended to `reserve-tuning.csv`. The
+hourly automatic check still makes at most one decision per unit per month.
+An unchanged result may mean there are too few qualifying days or the current
+reserve does not match the prior month's recorded settings.
 
 To review monthly reserve changes for a particular unit, add this object inside
 that unit's entry under `devices`. Choose the lowest reserve you want UPSflow to

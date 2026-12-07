@@ -722,6 +722,8 @@ function makeTuningControl(key) {
       <label>Max % <input name="maximum" type="number" min="0" max="100"></label>
       <button type="submit">Save</button>
     </form>
+    <div class="row"><button type="button" data-run-tuning>Run tuning now</button>
+      <span class="note">Uses the saved mode and bounds. Auto may change the reserve.</span></div>
     <div class="note" data-tuning-detail></div>`;
   const form = wrap.querySelector("form");
   const status = document.getElementById("tuning-status");
@@ -755,6 +757,27 @@ function makeTuningControl(key) {
       button.disabled = false;
     }
   };
+  const run = wrap.querySelector("[data-run-tuning]");
+  run.onclick = async () => {
+    run.disabled = true;
+    status.textContent = "Running " + key.toUpperCase() + " tuning…";
+    try {
+      const response = await fetch("/v1/reserve-tuning/run", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({device: key}),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || "HTTP " + response.status);
+      showTuning(wrap, result);
+      const decision = result.devices[key].latest;
+      status.textContent = key.toUpperCase() + " tuning: " + decision.outcome
+        + " (" + decision.current + "% → " + decision.proposed + "%). " + decision.reason;
+    } catch (error) {
+      status.textContent = "Could not run tuning: " + error.message;
+    } finally {
+      run.disabled = false;
+    }
+  };
   return wrap;
 }
 
@@ -768,6 +791,7 @@ function showTuning(wrap, settings) {
     form.elements.maximum.value = item.max_percent;
   }
   form.querySelector("button").disabled = !settings.enabled;
+  wrap.querySelector("[data-run-tuning]").disabled = !settings.enabled || item.mode === "off" || item.running;
   const labels = {off: "Off", recommend: "Review", auto: "Auto"};
   const decision = item.latest;
   let detail = settings.enabled ? "Long-term logging enabled · Current: " + labels[item.mode]
@@ -1050,9 +1074,12 @@ async def handle_http_client(
                     await http_response(writer, 200, result, "text/csv", filename="upsflow-history.csv")
                 else:
                     await http_response(writer, 200, result)
-        elif target in {"/v1/reserve-tuning", "/v1/efficiency"} and method in {"GET", "POST"} and tuning_panel:
+        elif target in {"/v1/reserve-tuning", "/v1/reserve-tuning/run", "/v1/efficiency"} and method in {"GET", "POST"} and tuning_panel:
             efficiency = target == "/v1/efficiency"
             try:
+                if target == "/v1/reserve-tuning/run" and method != "POST":
+                    await http_response(writer, 405, {"detail": "POST required"})
+                    return
                 if method == "POST":
                     if headers.get("content-type", "").split(";")[0].strip() != "application/json":
                         raise ValueError("Content-Type must be application/json")
@@ -1060,7 +1087,9 @@ async def handle_http_client(
                     if not 0 < length <= 1024:
                         raise ValueError("request body required (max 1024 bytes)")
                     payload = json.loads(await asyncio.wait_for(reader.readexactly(length), timeout=2))
-                    if efficiency:
+                    if target == "/v1/reserve-tuning/run":
+                        await tuning_panel.run_reserve(payload, stale_seconds)
+                    elif efficiency:
                         await tuning_panel.update_efficiency(payload)
                     else:
                         await tuning_panel.save(payload)
@@ -1068,7 +1097,7 @@ async def handle_http_client(
                 await http_response(writer, 200, result)
             except (ValueError, TypeError, KeyError) as exc:
                 await http_response(writer, 400, {"detail": str(exc)})
-            except OSError:
+            except (OSError, sqlite3.Error):
                 LOG.exception("Could not access tuning settings")
                 await http_response(writer, 500, {"detail": "Could not access tuning settings"})
         elif target == "/v1/windows-shutdown" and method in {"GET", "POST"} and shutdown_controller:
@@ -1268,7 +1297,7 @@ async def tune_reserve(archive, state, tuning, month, daily, stale_seconds, olla
     options = tuning.get(state.key)
     inputs = current_tuning_inputs(state, stale_seconds)
     if options is None or inputs is None:
-        return
+        return None
     mode, minimum, maximum = options
     reserve, limit = inputs
     proposed, reason = await asyncio.to_thread(
@@ -1277,12 +1306,12 @@ async def tune_reserve(archive, state, tuning, month, daily, stale_seconds, olla
     async with CONTROL_LOCK:
         if (tuning.get(state.key) != options or current_tuning_inputs(state, stale_seconds) != inputs
                 or date.today().replace(day=1) != month):
-            return
+            return None
         args = (month, state.key, reserve, proposed)
         if proposed == reserve or mode == "recommend":
             outcome = "unchanged" if proposed == reserve else "recommended"
             await asyncio.to_thread(archive.record, *args, outcome, reason)
-            return
+            return outcome
 
         # Record the attempt before writing so a crash cannot trigger a second change.
         await asyncio.to_thread(archive.record, *args, "attempted", reason)
@@ -1302,6 +1331,7 @@ async def tune_reserve(archive, state, tuning, month, daily, stale_seconds, olla
         except Exception as exc:
             reason = f"{reason}. {exc or type(exc).__name__}"
         await asyncio.to_thread(archive.record, *args, outcome, reason)
+        return outcome
 
 
 async def maintain_long_term(archive, states, tuning, stale_seconds, ollama, panel):
@@ -1309,15 +1339,12 @@ async def maintain_long_term(archive, states, tuning, stale_seconds, ollama, pan
         today = date.today()
         month = today.replace(day=1)
         try:
-            await asyncio.to_thread(archive.refresh, today)
+            async with panel.archive_lock:
+                await asyncio.to_thread(archive.refresh, today)
             if tuning and archive.last_period is not None:
-                decisions, daily = await asyncio.to_thread(
-                    lambda: (read_rows(archive.decisions), read_rows(archive.daily))
-                )
-                done = {row["device"] for row in decisions if row["month"] == month.isoformat()}
                 for state in states:
-                    if state.key in tuning and state.key not in done:
-                        await tune_reserve(archive, state, tuning, month, daily, stale_seconds, ollama)
+                    if state.key in tuning:
+                        await panel.run_reserve({"device": state.key}, stale_seconds, manual=False)
             for key, item in panel.efficiency_status()["devices"].items():
                 if item["auto"] and item["last_auto_month"] != month.isoformat():
                     await panel.calibrate_efficiency(key, month)
@@ -1359,10 +1386,14 @@ class TuningPanel:
         self.path = path.resolve()
         self.archive = archive
         self.tuning = tuning
+        self.states = states
         self.keys = [state.key for state in states]
         self.ollama = ollama
         self.model = ollama[1] if ollama else None
         self.calibrating = set()
+        self.reserve_lock = asyncio.Lock()
+        self.archive_lock = asyncio.Lock()
+        self.running_reserve = set()
         for key in self.keys:
             options = self.efficiency_options(key)
             if not isinstance(options, dict) or not valid_correction(
@@ -1473,8 +1504,51 @@ class TuningPanel:
                 "min_percent": options.get("min_percent"),
                 "max_percent": options.get("max_percent", 95),
                 "latest": latest.get(key),
+                "running": key in self.running_reserve,
             }
         return {"enabled": self.archive is not None, "devices": devices, "ollama_model": self.model}
+
+    async def run_reserve(self, payload, stale_seconds, manual=True):
+        if self.archive is None:
+            raise ValueError("Enable long-term logging in config.json first")
+        if not isinstance(payload, dict) or payload.get("device") not in self.keys:
+            raise ValueError("Unknown device")
+        key = payload["device"]
+        if key not in self.tuning:
+            if manual:
+                raise ValueError("Set this device to Review or Auto and save first")
+            return None
+        # Serialize evaluations and audit writes, including the hourly check. A manual
+        # request may deliberately rerun a month, but automatic checks never do.
+        async with self.reserve_lock:
+            month = date.today().replace(day=1)
+            async with self.archive_lock:
+                await asyncio.to_thread(self.archive.refresh, date.today())
+                if self.archive.last_period is None:
+                    if manual:
+                        raise ValueError("No archived telemetry is available yet")
+                    return None
+                decisions, daily = await asyncio.to_thread(
+                    lambda: (read_rows(self.archive.decisions), read_rows(self.archive.daily))
+                )
+            if not manual and any(row["device"] == key and row["month"] == month.isoformat()
+                                  for row in decisions):
+                return None
+            state = next(state for state in self.states if state.key == key)
+            if current_tuning_inputs(state, stale_seconds) is None:
+                if manual:
+                    raise ValueError("Device needs fresh telemetry, utility power, and Energy Backup enabled")
+                return None
+            self.running_reserve.add(key)
+            try:
+                result = await tune_reserve(
+                    self.archive, state, self.tuning, month, daily, stale_seconds, self.ollama
+                )
+                if manual and result is None:
+                    raise ValueError("Device or tuning settings changed during evaluation; try again")
+                return result
+            finally:
+                self.running_reserve.remove(key)
 
     async def save(self, payload):
         if self.archive is None:
